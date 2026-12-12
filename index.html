@@ -32,7 +32,7 @@ function winner(s){return s.teams[0].score===s.teams[1].score?null:s.teams[0].sc
 </script>
 <script id="audio">
 const gameAudio=(()=>{
-  const names={bgm:'BGM.mp3',double:'Ok.mp3',treble:'Yeh.mp3',bull:'What.mp3',win:'Win.mp3'};
+  const names={bgm:'BGM.mp3',double:'Ok.mp3',treble:'Yeh.mp3',bull:'What.mp3',miss:'Quack.mp3',win:'Win.mp3'};
   let prefs={music:true,effects:true};
   try{const v=JSON.parse(localStorage.getItem('bulls-out-audio-v1')||'null');if(v){prefs.music=v.music!==false;prefs.effects=v.effects!==false;}}catch{}
   let ctx=null, phase='setup', bg=null, win=null, pendingWin=false;
@@ -61,7 +61,7 @@ const gameAudio=(()=>{
     if(next==='won'&&celebrate){stopBG();stopEffects();stopWin();pendingWin=prefs.music;}
     sync();
   }
-  function dart(d){if(phase!=='playing'||!prefs.effects)return;const key=d.kind==='bull'?'bull':d.kind==='number'?(d.mult===2?'double':d.mult===3?'treble':null):null;if(!key)return;if(buffers[key]){const n=node(key,false,1);if(n)voices.add(n);}else{load(key);}}
+  function dart(d){if(phase!=='playing'||!prefs.effects)return;const key=d.kind==='miss'?'miss':d.kind==='bull'?'bull':d.kind==='number'?(d.mult===2?'double':d.mult===3?'treble':null):null;if(!key)return;if(buffers[key]){const n=node(key,false,1);if(n)voices.add(n);}else{load(key);}}
   function toggle(key){prefs[key]=!prefs[key];if(key==='effects'&&!prefs.effects)stopEffects();if(key==='music'&&!prefs.music){stopBG();stopWin();}persist();controls();unlock();sync();}
   function init(){controls();document.getElementById('musicToggle').addEventListener('click',()=>toggle('music'));document.getElementById('effectsToggle').addEventListener('click',()=>toggle('effects'));document.addEventListener('click',unlock,true);document.addEventListener('keydown',unlock,true);document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();});}
   return {init,setPhase,dart};
