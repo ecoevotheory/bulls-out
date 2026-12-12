@@ -11,6 +11,7 @@
 <body><main class="shell">
 <header class="top"><div class="brand"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="#d9f78a"/><circle cx="20" cy="20" r="12" fill="#14232b"/><circle cx="20" cy="20" r="7" fill="#d9f78a"/><circle cx="20" cy="20" r="3" fill="#14232b"/><path d="M20 20 35 5" stroke="#f1f5f5" stroke-width="2.5" stroke-linecap="round"/></svg><div><h1>Bull’s Out</h1><small>Darts scorekeeper</small></div></div><button class="iconbtn" id="menu" aria-label="Game menu">Menu ☰</button></header>
 <div class="audio-controls" aria-label="Audio settings"><button class="btn" id="musicToggle" type="button" aria-pressed="true">Music: On</button><button class="btn" id="effectsToggle" type="button" aria-pressed="true">Sound effects: On</button></div>
+<p id="audioStatus" class="hint" role="status" hidden></p>
 <section id="setup" class="panel setup"><span style="color:var(--accent);font-size:11px;font-weight:800;letter-spacing:1.6px">NEW GAME</span><h2>Close out. Stay low.</h2><p>Team 1 vs Team 2. Close all 13 categories and finish the turn. Lowest score wins.</p><strong>Darts per turn</strong><div class="choose"><button data-turnsize="3" aria-pressed="true"><b>3</b><small>Standard turn</small></button><button data-turnsize="6" aria-pressed="false"><b>6</b><small>Extended turn</small></button></div><button class="btn primary full" id="start">Start game</button><div class="summary"><strong>10 opposite pairs · doubles · trebles · bull</strong><br>Team 1 throws first. Scores and progress are saved on this device when browser storage is available.</div></section>
 <section id="game" hidden><div class="scoreboard" id="scores"></div><div class="turnline" id="turnline"><div><strong id="turntitle"></strong><br><small id="turndetail"></small></div><div class="chips" id="chips" aria-label="Darts this turn"></div></div><div class="notice" id="finalturn" hidden>All categories closed. Finish the remaining darts this turn before deciding the winner.</div><section class="result" id="result" hidden></section>
 <div class="layout"><section class="panel entry" id="entry"><div class="panelhead"><h2>Enter a dart</h2><div class="tabs" aria-label="Input method"><button id="boardtab" aria-pressed="true">Board</button><button id="keytab" aria-pressed="false">Keypad</button></div></div><div id="boardwrap"><p class="hint">Tap a segment · bright rings = double / treble</p><svg id="board" class="board" viewBox="0 0 340 340" aria-label="Interactive coloured dartboard"></svg></div><div id="keywrap" hidden><div class="mults" aria-label="Dart multiplier"><button class="btn" data-mult="1" aria-pressed="true">Single</button><button class="btn" data-mult="2" aria-pressed="false">Double</button><button class="btn" data-mult="3" aria-pressed="false">Treble</button></div><div class="keygrid" id="keys"></div><p class="hint">Multiplier resets to single after each dart.</p></div><div class="quick"><button class="btn" data-hit="outer"><strong>25</strong><small>Outer bull</small></button><button class="btn" data-hit="inner"><strong>50</strong><small>Inner bull</small></button><button class="btn" data-hit="miss"><strong>Miss</strong><small>0 points</small></button></div><div class="actions"><button class="btn subtle" id="undo">↶ Undo dart</button><button class="btn subtle" id="endturn">End turn ›</button></div></section>
@@ -31,41 +32,81 @@ function replay(size,events){return events.reduce((s,e)=>apply(s,e.d,e.allocatio
 function winner(s){return s.teams[0].score===s.teams[1].score?null:s.teams[0].score<s.teams[1].score?0:1;}
 </script>
 <script id="audio">
+
 const gameAudio=(()=>{
-  const names={bgm:'BGM.mp3',double:'Ok.mp3',treble:'Yeh.mp3',bull:'What.mp3',miss:'Quack.mp3',win:'Win.mp3'};
+  const files={bgm:'BGM.mp3',double:'Ok.mp3',treble:'Yeh.mp3',bull:'What.mp3',miss:'Quack.mp3',win:'Win.mp3'};
+  const url=k=>files[k]+'?audio=2';
   let prefs={music:true,effects:true};
   try{const v=JSON.parse(localStorage.getItem('bulls-out-audio-v1')||'null');if(v){prefs.music=v.music!==false;prefs.effects=v.effects!==false;}}catch{}
-  let ctx=null, phase='setup', bg=null, win=null, pendingWin=false;
-  const buffers={},loading={},voices=new Set();
+  let phase='setup',track=null,musicAttempt=null,musicGeneration=0,pendingWin=false,ctx=null,epoch=0;
+  const music=new Audio();
+  music.preload='auto';music.setAttribute('playsinline','');
+  const effects={},buffers={},loading={},voices=new Set();
+  const keys=['double','treble','bull','miss'];
+  for(const k of keys){const a=new Audio(url(k));a.preload='auto';a.setAttribute('playsinline','');effects[k]=a;}
+  function note(msg){const el=document.getElementById('audioStatus');if(el){el.textContent=msg;el.hidden=!msg;}}
   function persist(){try{localStorage.setItem('bulls-out-audio-v1',JSON.stringify(prefs));}catch{}}
   function controls(){for(const [id,key,label] of [['musicToggle','music','Music'],['effectsToggle','effects','Sound effects']]){const b=document.getElementById(id);b.setAttribute('aria-pressed',String(prefs[key]));b.textContent=label+': '+(prefs[key]?'On':'Off');}}
-  function stop(node){if(node){try{node.stop();}catch{}try{node.disconnect();}catch{}}}
-  function stopBG(){stop(bg);bg=null;}
-  function stopWin(){stop(win);win=null;pendingWin=false;}
-  function stopEffects(){for(const node of voices)stop(node);voices.clear();}
-  function load(key){if(!ctx)return Promise.resolve(null);if(buffers[key])return Promise.resolve(buffers[key]);if(!loading[key])loading[key]=fetch(names[key]).then(r=>{if(!r.ok)throw Error('Audio unavailable: '+names[key]);return r.arrayBuffer();}).then(b=>ctx.decodeAudioData(b)).then(b=>{buffers[key]=b;return b;}).catch(e=>{console.warn(e);return null;}).finally(()=>{delete loading[key];});return loading[key];}
-  function node(key,loop,volume){if(!ctx||ctx.state!=='running'||!buffers[key])return null;const n=ctx.createBufferSource(),gain=ctx.createGain();n.buffer=buffers[key];n.loop=loop;gain.gain.value=volume;n.connect(gain);gain.connect(ctx.destination);n.onended=()=>{try{n.disconnect();gain.disconnect();}catch{}voices.delete(n);if(win===n)win=null;if(bg===n)bg=null;};n.start();return n;}
+  function rewind(a){try{a.currentTime=0;}catch{}}
+  function stopMusic(){musicGeneration++;musicAttempt=null;music.pause();rewind(music);track=null;}
+  function stopEffects(){epoch++;for(const a of Object.values(effects)){a.pause();rewind(a);}for(const n of voices){try{n.stop();}catch{}try{n.disconnect();}catch{}}voices.clear();}
+  function playMusic(k){
+    if(!prefs.music)return;
+    if(track!==k){stopMusic();track=k;music.src=url(k);music.loop=k==='bgm';music.volume=k==='bgm'?0.45:1;}
+    if(!music.paused||musicAttempt)return;
+    const generation=musicGeneration;
+    let promise;
+    try{promise=Promise.resolve(music.play());}catch(e){promise=Promise.reject(e);}
+    musicAttempt=promise;
+    promise.then(()=>{if(generation!==musicGeneration)return;musicAttempt=null;if(k==='win')pendingWin=false;note('');},e=>{if(generation!==musicGeneration)return;musicAttempt=null;console.warn('Music playback:',e);note(e.name==='NotAllowedError'?'Tap Music or enter a dart to enable audio.':'Music could not play. Tap Music off and on to retry.');});
+  }
   function sync(){
-    if(phase!=='playing'||!prefs.music){stopBG();}
-    if(phase==='playing'&&prefs.music&&!bg&&ctx&&ctx.state==='running'){if(buffers.bgm)bg=node('bgm',true,0.45);else if(!loading.bgm)load('bgm').then(b=>{if(b)sync();});}
-    if(phase==='won'&&prefs.music&&pendingWin&&ctx&&ctx.state==='running'){if(buffers.win){pendingWin=false;win=node('win',false,1);}else if(!loading.win)load('win').then(b=>{if(b)sync();});}
+    if(phase==='playing'&&prefs.music)playMusic('bgm');
+    else if(phase==='won'&&prefs.music&&pendingWin)playMusic('win');
+  }
+  function load(k){if(!ctx||buffers[k]||loading[k])return;
+    loading[k]=fetch(url(k)).then(r=>{if(!r.ok)throw Error(files[k]+' HTTP '+r.status);return r.arrayBuffer();}).then(b=>ctx.decodeAudioData(b)).then(b=>{buffers[k]=b;}).catch(e=>console.warn('Effect preload:',e)).finally(()=>{delete loading[k];});
   }
   function unlock(){
-    if(!ctx){const C=window.AudioContext||window.webkitAudioContext;if(!C)return;try{ctx=new C();ctx.onstatechange=sync;}catch{return;}}
-    if(ctx.state!=='running')ctx.resume().then(sync).catch(()=>{});
-    for(const key of Object.keys(names)){if(!buffers[key]&&!loading[key])load(key).then(b=>{if(b)sync();});}
+    if(prefs.effects){
+      if(!ctx){const C=window.AudioContext||window.webkitAudioContext;if(C){try{ctx=new C();}catch{}}}
+      if(ctx){if(ctx.state!=='running'){try{Promise.resolve(ctx.resume()).catch(()=>{});}catch{}}for(const k of keys)load(k);}
+    }
     sync();
   }
   function setPhase(next,celebrate=false){
-    if(phase!==next){stopBG();stopWin();stopEffects();phase=next;}
-    if(next==='won'&&celebrate){stopBG();stopEffects();stopWin();pendingWin=prefs.music;}
+    if(phase!==next){stopMusic();stopEffects();pendingWin=false;phase=next;}
+    if(next==='won'&&celebrate){stopMusic();stopEffects();pendingWin=prefs.music;}
+    if(next!=='playing'&&next!=='won')note('');
     sync();
   }
-  function dart(d){if(phase!=='playing'||!prefs.effects)return;const key=d.kind==='miss'?'miss':d.kind==='bull'?'bull':d.kind==='number'?(d.mult===2?'double':d.mult===3?'treble':null):null;if(!key)return;if(buffers[key]){const n=node(key,false,1);if(n)voices.add(n);}else{load(key);}}
-  function toggle(key){prefs[key]=!prefs[key];if(key==='effects'&&!prefs.effects)stopEffects();if(key==='music'&&!prefs.music){stopBG();stopWin();}persist();controls();unlock();sync();}
-  function init(){controls();document.getElementById('musicToggle').addEventListener('click',()=>toggle('music'));document.getElementById('effectsToggle').addEventListener('click',()=>toggle('effects'));document.addEventListener('click',unlock,true);document.addEventListener('keydown',unlock,true);document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();});}
+  function fallback(k){
+    const a=effects[k],version=epoch;rewind(a);
+    try{Promise.resolve(a.play()).then(()=>{if(version!==epoch||phase!=='playing'||!prefs.effects){a.pause();return;}note('');},e=>{if(version!==epoch)return;console.warn('Effect playback:',e);note('Sound effect could not play. Try the sound-effects switch.');});}catch(e){console.warn(e);}
+  }
+  function dart(d){
+    if(phase!=='playing'||!prefs.effects)return;
+    const k=d.kind==='miss'?'miss':d.kind==='bull'?'bull':d.kind==='number'?(d.mult===2?'double':d.mult===3?'treble':null):null;
+    if(!k)return;
+    if(ctx&&ctx.state==='running'&&buffers[k]){
+      try{const n=ctx.createBufferSource();n.buffer=buffers[k];n.connect(ctx.destination);voices.add(n);n.onended=()=>{voices.delete(n);try{n.disconnect();}catch{}};n.start();return;}catch(e){console.warn(e);}
+    }
+    fallback(k);
+  }
+  function toggle(k){prefs[k]=!prefs[k];if(k==='effects'&&!prefs.effects)stopEffects();if(k==='music'&&!prefs.music){pendingWin=false;stopMusic();}persist();controls();note('');unlock();}
+  function init(){
+    controls();
+    music.addEventListener('error',()=>{if(track&&prefs.music)note('Music file could not load. Tap Music off and on to retry.');});
+    document.getElementById('musicToggle').addEventListener('click',()=>toggle('music'));
+    document.getElementById('effectsToggle').addEventListener('click',()=>toggle('effects'));
+    const gesture=e=>{if(e.target?.closest?.('#musicToggle,#effectsToggle'))return;unlock();};
+    document.addEventListener('click',gesture,true);
+    document.addEventListener('keydown',gesture,true);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();});
+  }
   return {init,setPhase,dart};
 })();
+
 </script>
 <script id="ui">
 const $=id=>document.getElementById(id),storeKey='bulls-out-v1';let size=3,events=[],state=null,mode='board',mult=1,dialogAction=null,saveOK=true;
